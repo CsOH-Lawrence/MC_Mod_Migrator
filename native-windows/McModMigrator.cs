@@ -158,9 +158,10 @@ class MainForm : Form {
   }
   Control Field(string title, DarkSelect box) {
     var panel = new BufferedPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1, Margin = new Padding(0, 0, 16, 0) };
+    panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
     panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 25)); panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-    panel.Controls.Add(new Label { Text = title, AutoSize = true, ForeColor = Muted, Font = new Font(Font.FontFamily, 9), Margin = Padding.Empty }, 0, 0);
-    box.Dock = DockStyle.Fill; box.ForeColor = ForeColor; box.Margin = new Padding(0, 0, 0, 2);
+    panel.Controls.Add(new Label { Text = title, Dock = DockStyle.Fill, AutoEllipsis = true, ForeColor = Muted, Font = new Font(Font.FontFamily, 9), Margin = Padding.Empty }, 0, 0);
+    box.Dock = DockStyle.Fill; box.ForeColor = ForeColor; box.Margin = new Padding(0, 0, 4, 2);
     panel.Controls.Add(box, 0, 1); return panel;
   }
   Control PathRow(string title, HintTextBox box, bool isSource) {
