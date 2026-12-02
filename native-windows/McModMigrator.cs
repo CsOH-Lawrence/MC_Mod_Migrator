@@ -58,17 +58,24 @@ class MainForm : Form {
   static readonly Color Surface = Color.FromArgb(35, 33, 47), Muted = Color.FromArgb(207, 201, 220), Accent = Color.FromArgb(255, 188, 146);
   static readonly Color FieldColor = Color.FromArgb(57, 53, 72);
 
-  public MainForm() {
+  public MainForm() : this(true) { }
+  internal MainForm(bool refreshVersionsOnShown) {
     SuspendLayout();
     Text = "MC Mod Migrator · v0.2.0";
     AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
-    ClientSize = new Size(1120, 860); MinimumSize = new Size(980, 760);
+    ClientSize = new Size(1120, 860); MinimumSize = new Size(720, 520);
+    AutoScroll = true;
     Font = new Font("Microsoft YaHei UI", 10); ForeColor = Color.FromArgb(240, 244, 255); BackColor = Color.FromArgb(18, 25, 41);
     DoubleBuffered = true; SetStyle(ControlStyles.ResizeRedraw, true);
     string background = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Background.jpg");
     try { if (File.Exists(background)) using (var original = Image.FromFile(background)) BackgroundImage = new Bitmap(original); }
     catch { /* A bad custom background must not prevent starting. */ }
     var root = new BufferedPanel { Dock = DockStyle.Fill, Padding = new Padding(28, 18, 28, 18), ColumnCount = 1, RowCount = 5, BackColor = Color.Transparent };
+    // Keep the workspace usable at high DPI on small displays. The outer
+    // form scrolls whenever the scaled content cannot fit in its viewport.
+    root.MinimumSize = new Size(900, 690);
+    root.SizeChanged += delegate { if (AutoScrollMinSize != root.MinimumSize) AutoScrollMinSize = root.MinimumSize; };
+    AutoScrollMinSize = root.MinimumSize;
     foreach (int h in new[] { 94, 98, 122 }) root.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
     root.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 60)); Controls.Add(root);
     var heading = new BufferedPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
@@ -129,8 +136,28 @@ class MainForm : Form {
     version.TextChanged += delegate { UpdateAction(); }; loader.SelectedIndexChanged += delegate { UpdateAction(); };
     source.TextChanged += delegate { if (!busy) { scanned = false; mods.Clear(); grid.Rows.Clear(); emptyState.Text = String.IsNullOrWhiteSpace(source.Text) ? "选择来源文件夹后，在这里勾选要迁移的模组。" : "点击「重新读取」加载此路径中的模组。"; count.Text = "模组清单"; UpdateAction(); } };
     target.TextChanged += delegate { UpdateAction(); };
+    bool positioning = false, positioned = false;
+    Action arrangePanes = delegate {
+      if (positioning) return;
+      int usable = split.ClientSize.Height - split.SplitterWidth;
+      int listMin = (int)Math.Ceiling(top.RowStyles[0].Height) + grid.ColumnHeadersHeight + grid.RowTemplate.Height + top.Padding.Vertical + grid.Margin.Vertical;
+      int logMin = (int)Math.Ceiling(bottom.RowStyles[0].Height) + bottom.Padding.Vertical + log.Margin.Vertical + 3 * log.Font.Height;
+      // During autoscaling, parent and child sizes may arrive in different passes.
+      if (usable < listMin + logMin) return;
+      positioning = true;
+      try {
+        if (split.Panel1MinSize != listMin) split.Panel1MinSize = listMin;
+        if (split.Panel2MinSize != logMin) split.Panel2MinSize = logMin;
+        int desired = positioned ? split.SplitterDistance : usable * 55 / 100;
+        int distance = Math.Max(listMin, Math.Min(usable - logMin, desired));
+        if (split.SplitterDistance != distance) split.SplitterDistance = distance;
+        positioned = true;
+      } finally { positioning = false; }
+    };
+    split.Layout += delegate { arrangePanes(); };
     Shown += async delegate {
-      split.Panel1MinSize = 125; split.Panel2MinSize = 100; split.SplitterDistance = Math.Max(125, split.Height * 55 / 100);
+      positioned = false; arrangePanes();
+      if (!refreshVersionsOnShown) return;
       try { var values = await core.Releases(); if (IsDisposed) return; string text = version.Text; version.BeginUpdate(); version.Items.Clear(); version.Items.AddRange(values.ToArray()); version.Text = text; version.EndUpdate(); Write("已更新正式版清单；未自动选择版本或加载器。"); }
       catch (Exception ex) { if (!IsDisposed) Write("版本清单更新失败，仍可手动输入。原因：" + ex.Message); }
     };

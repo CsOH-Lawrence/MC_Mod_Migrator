@@ -20,12 +20,18 @@ class UiRegression {
     IntPtr handle = control.Handle;
     foreach (Control child in control.Controls) CreateHandles(child);
   }
+  static void FirstDisplay(MainForm form) {
+    CreateHandles(form); Layout(form);
+    // Exercise the same resize / Shown handlers as the visible window without
+    // showing a desktop window or issuing a network request on the CI runner.
+    typeof(Form).GetMethod("OnShown", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { EventArgs.Empty });
+    Layout(form);
+  }
   static void Preview(string background, string output) {
-    using (var form = new MainForm())
+    using (var form = new MainForm(false))
     using (var wallpaper = Image.FromFile(background)) {
       form.FormBorderStyle = FormBorderStyle.None;
-      form.BackgroundImage = wallpaper; form.ClientSize = new Size(1120, 860); CreateHandles(form); Layout(form);
-      var split = Field<SplitContainer>(form, "split"); split.SplitterDistance = split.Height * 55 / 100;
+      form.BackgroundImage = wallpaper; form.ClientSize = new Size(1120, 860); FirstDisplay(form);
       using (var bitmap = new Bitmap(form.Width, form.Height)) {
         form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
         bitmap.Save(output, System.Drawing.Imaging.ImageFormat.Png);
@@ -37,9 +43,9 @@ class UiRegression {
       Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
       if (args.Length == 3 && args[0] == "--preview") { Preview(args[1], args[2]); return 0; }
       foreach (float scale in new[] { 1f, 1.25f, 1.5f, 2f }) foreach (Size size in new[] { new Size(980, 760), new Size(1120, 860), new Size(1600, 1000) }) {
-        using (var form = new MainForm()) {
+        using (var form = new MainForm(false)) {
           form.AutoScaleMode = AutoScaleMode.None;
-          form.ClientSize = size; form.Scale(new SizeF(scale, scale)); Layout(form);
+          form.ClientSize = size; form.Scale(new SizeF(scale, scale)); FirstDisplay(form);
           string context = size + " scale=" + scale;
           foreach (string name in new[] { "source", "target" }) {
             var box = Field<TextBox>(form, name); InParent(box, context + " " + name); InParent(box.Parent, context + " path host");
@@ -62,6 +68,13 @@ class UiRegression {
           var log = Field<RichTextBox>(form, "log");
           Check(log.WordWrap && log.ScrollBars == RichTextBoxScrollBars.Vertical, "no forced horizontal scrollbar");
           InParent(log, context + " log");
+          Check(log.IsHandleCreated && log.Height >= 3 * log.Font.Height, context + " log must show at least three lines");
+          var panes = Field<SplitContainer>(form, "split");
+          panes.SplitterDistance = panes.Height; Layout(form);
+          Check(log.Height >= 3 * log.Font.Height, context + " dragging the divider must keep log readable");
+          form.ClientSize = new Size(800, 540); Layout(form);
+          InParent(log, context + " compact viewport log");
+          Check(log.Height >= 3 * log.Font.Height, context + " compact viewport must scroll before clipping log");
         }
       }
       using (var select = new DarkSelect()) {
