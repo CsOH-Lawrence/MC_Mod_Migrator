@@ -12,7 +12,7 @@ app.whenReady().then(async () => {
     });
     return result.canceled ? '' : result.filePaths[0];
   });
-  await backend.ready;
+  const address = await backend.ready;
   mainWindow = new BrowserWindow({
     width: 1180,
     height: 860,
@@ -22,7 +22,7 @@ app.whenReady().then(async () => {
     autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false }
   });
-  await mainWindow.loadURL('http://127.0.0.1:3728/');
+  await mainWindow.loadURL(address);
 });
 
 app.on('window-all-closed', () => app.quit());

@@ -2,7 +2,15 @@
 
 ## 给普通用户的发布包（推荐）
 
-不要把 `start.bat` / `start.command` 发给普通玩家，它们是开发者调试入口。运行 `scripts/package-electron.ps1` 后会得到可直接分发的 Electron 桌面应用：Windows 用户双击 `MC Mod Migrator.exe`，macOS 用户打开 `Electron.app`。发布包自带运行时，因此 **不要求用户安装 Node.js、Java 或 Python**，并且目录选择会使用应用原生文件对话框。
+从 [GitHub Releases](https://github.com/CsOH-Lawrence/MC_Mod_Migrator/releases/latest) 下载适合设备的安装包。
+
+- Windows：下载 Windows ZIP，完整解压后双击 **MC Mod Migrator.exe**。替换同目录的 `Background.jpg` 可自定义背景。
+- Apple 芯片 Mac：下载文件名带 **arm64** 的 DMG，把应用拖进「应用程序」。
+- Intel Mac：使用 **x64** DMG，安装方式相同。
+
+选择来源和目标实例的 `mods` 文件夹，再选目标版本与加载器。两个选择框初始留空。启动时会从 Mojang 更新正式版清单；离线时使用随包清单，也可以输入版本号。程序按 JAR 内部元数据识别模组，文件名出现乱码时仍可读取 ID。遇到同 ID 的多个来源文件，请只勾选一个版本。
+
+以下是开发者的 Electron 打包命令。玩家可直接使用上方发布包。
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
@@ -41,5 +49,5 @@ Windows / macOS 本地模组版本迁移器。在 Windows 双击 `start.bat`；�
 ## 注意
 
 - 目标文件夹会写入下载的 JAR；请先备份自己的整合包。
-- CurseForge 下载 API 需要个人 API key；在「可选：CurseForge API Key」中填入后，它会在 Modrinth 无结果时自动检索。未填时结果页仍会给出 CurseForge 搜索链接。
+- Windows 原生版使用 Modrinth。Electron 版还支持在设置中填入 CurseForge API key 进行补充检索。
 - MCMOD 没有适用于此用途的稳定公开下载 API，因此仅作为人工核验入口。

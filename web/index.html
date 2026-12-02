@@ -1,9 +1,64 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MC Mod Migrator</title><link rel="stylesheet" href="/assets/style.css"></head>
-<body><style>.folder-path{flex:1;min-width:0}</style><main><section class="hero"><div class="badge">MIGRATION STUDIO</div><h1>整合包，轻松跨版本。</h1><p>识别模组内部 ID，寻找匹配发布版，并在依赖无法满足时保护你的目标环境。</p><div class="chips"><span>Fabric</span><span>Forge</span><span>NeoForge</span><span>Quilt</span></div></section>
-<section class="card setup"><div class="step"><b>01</b><div><label>来源 mods 文件夹</label><div class="picker"><input id="sourcePath" class="folder-path" placeholder="点击浏览或粘贴完整路径" spellcheck="false"><button data-choose="source">浏览…</button></div></div></div><div class="rail"></div><div class="step"><b>02</b><div><label>目标版本与加载器</label><div class="fields"><input id="version" placeholder="例如 1.21.1（可自行输入）" aria-label="目标 Minecraft 版本"><select id="loader"><option value="" selected disabled>选择加载器</option><option value="fabric">Fabric</option><option value="forge">Forge</option><option value="neoforge">NeoForge</option><option value="quilt">Quilt</option></select></div></div></div><div class="rail"></div><div class="step"><b>03</b><div><label>目标 mods 文件夹</label><div class="picker"><input id="targetPath" class="folder-path" placeholder="点击浏览或粘贴完整路径" spellcheck="false"><button data-choose="target">浏览…</button></div></div></div></section>
-<section class="toolbar"><div><h2>迁移清单 <em id="count">0</em></h2><p>取消勾选即可排除；加载器核心已锁定。匹配到的配置和快捷键将一并迁移。</p></div><button class="primary" id="migrate" disabled>开始迁移 <span>→</span></button></section>
-<details class="advanced"><summary>可选：CurseForge API Key</summary><p>填入后，当 Modrinth 找不到对应发布版时，会继续从 CurseForge 检索并下载。Key 仅保留在当前浏览器内存中。</p><input id="curseKey" type="password" autocomplete="off" placeholder="CurseForge API Key（可留空）"></details>
-<section class="card list" id="list"><div class="empty">先选择一个来源文件夹，读取其中的 .jar 模组。</div></section>
-<section class="card activity hidden" id="activity"><div class="activity-top"><div><div class="eyebrow">正在处理</div><h2 id="current">准备中…</h2></div><div class="percent" id="percent">0%</div></div><div class="progress"><i id="bar"></i></div><div class="log" id="log"></div></section>
-</main><template id="modRow"><div class="mod"><input type="checkbox"><div class="icon"></div><div class="details"><strong></strong><small></small></div><div class="tag"></div><div class="lock"></div></div></template><script src="/assets/app.js"></script></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark"><title>MC Mod Migrator · 模组迁移</title>
+  <link rel="stylesheet" href="/assets/style.css"><script defer src="/assets/app.js"></script>
+</head>
+<body><main>
+  <header class="page-header">
+    <span class="brand-mark" aria-hidden="true">⇄</span>
+    <div><p class="brand">MC Mod Migrator</p><h1>模组版本迁移</h1></div>
+  </header>
+  <section class="panel setup" aria-labelledby="setupTitle">
+    <section class="paths">
+      <h2 id="setupTitle">迁移路径</h2>
+      <div class="field">
+        <label for="sourcePath">来源 mods 文件夹</label>
+        <div class="picker"><input id="sourcePath" class="folder-path" placeholder="选择或粘贴原实例的 mods 路径" spellcheck="false" autocomplete="off"><button type="button" data-choose="source">浏览…</button></div>
+      </div>
+      <div class="field">
+        <label for="targetPath">目标 mods 文件夹</label>
+        <div class="picker"><input id="targetPath" class="folder-path" placeholder="选择或粘贴新实例的 mods 路径" spellcheck="false" autocomplete="off"><button type="button" data-choose="target">浏览…</button></div>
+      </div>
+    </section>
+    <section class="environment" aria-labelledby="envTitle">
+      <h2 id="envTitle">目标环境</h2>
+      <div class="field">
+        <label for="version">Minecraft 版本 <span class="hint">（也可以自己输入版本号）</span></label>
+        <div class="combo" id="versionCombo">
+          <div class="combo-face"><input id="version" role="combobox" aria-expanded="false" aria-controls="versionList" aria-autocomplete="list" placeholder="选择或输入正式版" autocomplete="off" spellcheck="false"><button class="toggle" type="button" aria-label="展开版本列表" tabindex="-1"><i></i></button></div>
+          <div id="versionList" role="listbox" aria-label="Minecraft 正式版" class="options" inert></div>
+        </div>
+      </div>
+      <div class="field">
+        <label id="loaderLabel">模组加载器</label>
+        <div class="combo" id="loaderCombo">
+          <button id="loader" type="button" role="combobox" class="combo-face" aria-labelledby="loaderLabel" aria-expanded="false" aria-controls="loaderList" value=""><span>选择加载器</span><i></i></button>
+          <div id="loaderList" role="listbox" aria-label="模组加载器" class="options" inert></div>
+        </div>
+      </div>
+    </section>
+    <div id="setupFeedback" role="status" hidden></div>
+  </section>
+  <section class="panel manifest" aria-labelledby="listTitle">
+    <div class="section-heading">
+      <div><h2 id="listTitle">模组清单 <span class="count" id="count">0</span></h2><p id="selection">选择来源文件夹后会自动读取模组。</p></div>
+      <button type="button" class="primary" id="migrate" disabled>开始迁移 <span aria-hidden="true">→</span></button>
+    </div>
+    <div class="list" id="list"><div class="empty">等待选择来源文件夹</div></div>
+    <details class="advanced"><summary>配置与下载设置</summary>
+      <label class="check"><input id="configs" type="checkbox" checked> 迁移匹配的配置和快捷键，备份目标中的旧配置</label>
+      <label for="curseKey">CurseForge API Key <span class="hint">可选</span></label>
+      <input id="curseKey" type="password" autocomplete="off" placeholder="填写后可在 Modrinth 缺少版本时检索 CurseForge">
+    </details>
+  </section>
+  <section class="panel activity" id="activity" aria-labelledby="logTitle">
+    <div class="section-heading"><div><h2 id="logTitle">运行日志</h2><p id="current" aria-live="polite">迁移时会在这里显示进度。</p></div><span class="percent" id="percent" hidden>0%</span></div>
+    <div id="progress" class="progress" role="progressbar" aria-label="迁移进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><i id="bar"></i></div>
+    <div class="log" id="log" tabindex="0" aria-label="迁移日志明细" hidden></div>
+    <p id="logFile" hidden></p><div id="results"></div>
+  </section>
+</main>
+<template id="modRow"><label class="mod"><input type="checkbox"><span class="mod-info"><strong></strong><small></small></span><span class="tag"></span><span class="row-status"></span></label></template>
+</body></html>

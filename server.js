@@ -5,10 +5,11 @@ const fssync = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
-const { inflateRawSync } = require('zlib');
+const { scanFolder } = require('./lib/mod-jar');
+const { prepareDownload, commitDownloads } = require('./lib/prepare-download');
 
 const execFileAsync = promisify(execFile);
-const PORT = 3728;
+const PORT = process.versions.electron ? 0 : 3728;
 const jobs = new Map();
 let nativeFolderPicker = null;
 let logDirectory = path.join(__dirname, 'logs');
@@ -19,7 +20,12 @@ function json(res, status, data) {
 }
 async function body(req) {
   const parts = [];
-  for await (const chunk of req) parts.push(chunk);
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 8 * 1024 * 1024) throw Error('提交的清单过大，请重新选择模组');
+    parts.push(chunk);
+  }
   return JSON.parse(Buffer.concat(parts).toString('utf8') || '{}');
 }
 function cleanString(value) { return String(value || '').replace(/[\r\n]/g, ' ').trim(); }
@@ -28,112 +34,6 @@ function isExactProject(project, mod) {
   const keys = [mod.id, mod.name].map(normalize).filter(Boolean);
   const values = [project.slug, project.title, project.name].map(normalize).filter(Boolean);
   return keys.some(key => values.includes(key));
-}
-function isCore(mod) {
-  const id = String(mod.id || '').toLowerCase();
-  const file = String(mod.file || '').toLowerCase();
-  return ['fabricloader', 'fabric-loader', 'forge', 'neoforge', 'quilt_loader', 'quilt-loader', 'minecraft', 'java'].includes(id)
-    || /^(fabric-loader|forge-|neoforge-|quilt-loader).*\.jar$/.test(file);
-}
-
-// A small ZIP reader is enough for JAR metadata and avoids a native dependency.
-function zipEntries(buffer) {
-  let eocd = -1;
-  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 0xffff - 22); i--) {
-    if (buffer.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-  }
-  if (eocd < 0) throw new Error('不是有效的 ZIP/JAR 文件');
-  const count = buffer.readUInt16LE(eocd + 10);
-  let at = buffer.readUInt32LE(eocd + 16);
-  const entries = new Map();
-  for (let n = 0; n < count && at + 46 <= buffer.length; n++) {
-    if (buffer.readUInt32LE(at) !== 0x02014b50) break;
-    const method = buffer.readUInt16LE(at + 10);
-    const compressed = buffer.readUInt32LE(at + 20);
-    const nameLength = buffer.readUInt16LE(at + 28);
-    const extraLength = buffer.readUInt16LE(at + 30);
-    const commentLength = buffer.readUInt16LE(at + 32);
-    const localOffset = buffer.readUInt32LE(at + 42);
-    const name = buffer.subarray(at + 46, at + 46 + nameLength).toString('utf8');
-    entries.set(name, { method, compressed, localOffset });
-    at += 46 + nameLength + extraLength + commentLength;
-  }
-  return { get(name) {
-    const entry = entries.get(name);
-    if (!entry) return null;
-    const off = entry.localOffset;
-    if (buffer.readUInt32LE(off) !== 0x04034b50) return null;
-    const nameLength = buffer.readUInt16LE(off + 26);
-    const extraLength = buffer.readUInt16LE(off + 28);
-    const raw = buffer.subarray(off + 30 + nameLength + extraLength, off + 30 + nameLength + extraLength + entry.compressed);
-    return entry.method === 0 ? raw : entry.method === 8 ? inflateRawSync(raw) : null;
-  }};
-}
-function tomlValue(text, key) {
-  const m = text.match(new RegExp(`^\\s*${key}\\s*=\\s*[\"']([^\"']+)[\"']`, 'mi'));
-  return m?.[1]?.trim() || '';
-}
-function parseTomlMods(text) {
-  const blocks = text.split(/^\s*\[\[mods\]\]\s*$/mi).slice(1);
-  const deps = new Map();
-  const depPattern = /^\s*\[\[dependencies\.([^\]]+)\]\]\s*$([\s\S]*?)(?=^\s*\[\[|\z)/gmi;
-  let match;
-  while ((match = depPattern.exec(text))) {
-    const owner = match[1], section = match[2];
-    if (/mandatory\s*=\s*false/i.test(section)) continue;
-    const dependency = tomlValue(section, 'modId');
-    if (dependency && !['minecraft', 'forge', 'neoforge', 'fabricloader', 'java'].includes(dependency.toLowerCase())) {
-      if (!deps.has(owner)) deps.set(owner, []);
-      deps.get(owner).push(dependency);
-    }
-  }
-  return blocks.map(block => ({
-    id: tomlValue(block, 'modId'), name: tomlValue(block, 'displayName'), version: tomlValue(block, 'version'), deps
-  })).filter(mod => mod.id).map(mod => ({ ...mod, deps: deps.get(mod.id) || [] }));
-}
-function parseJarMetadata(file, buffer) {
-  const zip = zipEntries(buffer);
-  const read = name => zip.get(name)?.toString('utf8') || '';
-  try {
-    const fabric = read('fabric.mod.json');
-    if (fabric) {
-      const m = JSON.parse(fabric);
-      return { id: m.id, name: m.name || m.id, version: m.version || '', loader: 'fabric', deps: Object.keys(m.depends || {}).filter(d => !['minecraft', 'fabricloader', 'java'].includes(d)) };
-    }
-    const quilt = read('quilt.mod.json');
-    if (quilt) {
-      const m = JSON.parse(quilt).quilt_loader || {};
-      return { id: m.id, name: m.metadata?.name || m.id, version: m.version || '', loader: 'quilt', deps: Object.keys(m.depends || {}).filter(d => !['minecraft', 'quilt_loader', 'java'].includes(d)) };
-    }
-    const toml = read('META-INF/neoforge.mods.toml') || read('META-INF/mods.toml');
-    if (toml) {
-      const parsed = parseTomlMods(toml)[0];
-      if (parsed) return { ...parsed, name: parsed.name || parsed.id, loader: toml.includes('neoforge') ? 'neoforge' : 'forge' };
-    }
-    const legacy = read('mcmod.info');
-    if (legacy) {
-      const data = JSON.parse(legacy); const m = Array.isArray(data) ? data[0] : data.modList?.[0];
-      if (m) return { id: m.modid, name: m.name || m.modid, version: m.version || '', loader: 'forge', deps: [] };
-    }
-  } catch (error) { /* fall through to filename; malformed metadata is reported separately */ }
-  const stem = path.basename(file, '.jar').replace(/[-_](?:mc)?\d[\w.-]*$/i, '');
-  return { id: '', name: stem, version: '', loader: 'unknown', deps: [], unrecognized: true };
-}
-async function scanFolder(folder) {
-  const files = await fs.readdir(folder, { withFileTypes: true });
-  const mods = [];
-  for (const entry of files) {
-    if (!entry.isFile() || !/\.jar$/i.test(entry.name)) continue;
-    try {
-      const full = path.join(folder, entry.name);
-      const stat = await fs.stat(full);
-      const parsed = parseJarMetadata(entry.name, await fs.readFile(full));
-      mods.push({ ...parsed, file: entry.name, size: stat.size, locked: isCore({ ...parsed, file: entry.name }) });
-    } catch (error) {
-      mods.push({ id: '', name: entry.name, file: entry.name, version: '', loader: 'unknown', deps: [], unrecognized: true, error: error.message, locked: false });
-    }
-  }
-  return mods.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
 }
 async function listFilesRecursively(root, relative = '') {
   const entries = await fs.readdir(path.join(root, relative), { withFileTypes: true });
@@ -146,13 +46,14 @@ async function listFilesRecursively(root, relative = '') {
   return files;
 }
 function configBelongsToMod(relativeFile, mod) {
-  const haystack = normalize(relativeFile);
-  // Most mod keybinds are e.g. config/tweakeroo.json or config/malilib/*.json.
-  // Do not match short IDs: that would risk copying unrelated generic configs.
-  return [mod.id, mod.name].some(value => {
-    const key = normalize(value);
-    return key.length >= 4 && haystack.includes(key);
-  });
+  const id = normalize(mod.id);
+  return id && relativeFile.split(path.sep).some(segment => normalize(path.parse(segment).name) === id);
+}
+async function hasSymlink(file) {
+  for (let current = file; ; current = path.dirname(current)) {
+    try { if ((await fs.lstat(current)).isSymbolicLink()) return true; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (current === path.dirname(current)) return false;
+  }
 }
 async function nextBackupPath(file) {
   for (let number = 0; number < 100; number++) {
@@ -165,7 +66,7 @@ async function nextBackupPath(file) {
 async function migrateModConfigs(sourceModsFolder, targetModsFolder, migratedMods) {
   const sourceConfig = path.join(path.dirname(sourceModsFolder), 'config');
   const targetConfig = path.join(path.dirname(targetModsFolder), 'config');
-  if (!fssync.existsSync(sourceConfig) || !migratedMods.length) return { copied: [], backedUp: [], skipped: [] };
+  if (!fssync.existsSync(sourceConfig) || !migratedMods.length || await hasSymlink(sourceConfig) || await hasSymlink(targetConfig)) return { copied: [], backedUp: [], skipped: [] };
   const supported = new Set(['.json', '.toml', '.cfg', '.conf', '.properties', '.txt']);
   const files = (await listFilesRecursively(sourceConfig)).filter(file => supported.has(path.extname(file).toLowerCase()));
   const selected = files.filter(file => migratedMods.some(mod => configBelongsToMod(file, mod)));
@@ -173,12 +74,13 @@ async function migrateModConfigs(sourceModsFolder, targetModsFolder, migratedMod
   for (const relativeFile of selected) {
     const source = path.join(sourceConfig, relativeFile);
     const target = path.join(targetConfig, relativeFile);
+    if (await hasSymlink(target)) { outcome.skipped.push(relativeFile); continue; }
     const sourceBytes = await fs.readFile(source);
     if (fssync.existsSync(target)) {
       const targetBytes = await fs.readFile(target);
       if (sourceBytes.equals(targetBytes)) { outcome.skipped.push(relativeFile); continue; }
       const backup = await nextBackupPath(target);
-      await fs.copyFile(target, backup);
+      await fs.copyFile(target, backup, fssync.constants.COPYFILE_EXCL);
       outcome.backedUp.push(path.relative(targetConfig, backup));
     }
     await fs.mkdir(path.dirname(target), { recursive: true });
@@ -204,26 +106,35 @@ async function chooseFolder() {
   throw new Error('当前系统暂不支持原生文件夹选择，请使用 Windows 或 macOS。');
 }
 async function modrinthCandidate(mod, gameVersion, loader) {
-  const facets = [[`versions:${gameVersion}`], [`categories:${loader}`]];
-  // Internal ID is more precise; display name is a valuable fallback for projects
-  // whose Modrinth slug intentionally differs from their in-game ID.
-  const queries = [...new Set([mod.id, mod.name].filter(Boolean))];
-  const hits = [];
-  for (const query of queries) {
-    const params = new URLSearchParams({ query, facets: JSON.stringify(facets), limit: '20', index: 'relevance' });
-    const search = await fetch(`https://api.modrinth.com/v2/search?${params}`, { headers: { 'User-Agent': 'MC-Mod-Migrator/0.1 (local utility)' } });
-    if (!search.ok) throw new Error(`Modrinth 搜索失败（${search.status}）`);
-    for (const hit of (await search.json()).hits || []) if (!hits.some(existing => existing.project_id === hit.project_id)) hits.push(hit);
+  const headers = { 'User-Agent': 'MC-Mod-Migrator (desktop)' };
+  const request = url => fetch(url, { headers, signal: AbortSignal.timeout(30000) });
+  const api = 'https://api.modrinth.com/v2/';
+  const hashLookup = await request(api + 'version_file/' + mod.hash + '?algorithm=sha512');
+  const hits = new Map();
+  if (hashLookup.ok) {
+    const { project_id } = await hashLookup.json();
+    if (!project_id) throw Error('Modrinth 返回无效的项目 ID');
+    hits.set(project_id, mod.name);
+  } else {
+    if (hashLookup.status !== 404) throw Error('Modrinth 文件查询失败 HTTP ' + hashLookup.status);
+    const facets = JSON.stringify([['project_type:mod'], ['versions:' + gameVersion], ['categories:' + loader]]);
+    for (const query of new Set([mod.id, mod.name])) {
+      const response = await request(api + 'search?' + new URLSearchParams({ query, facets, limit: '20' }));
+      if (!response.ok) throw Error('Modrinth 搜索失败 HTTP ' + response.status);
+      for (const hit of (await response.json()).hits || []) if (isExactProject(hit, mod)) hits.set(hit.project_id, hit.title);
+    }
   }
-  const key = normalize(mod.id || mod.name);
-  hits.sort((a, b) => Number(normalize(b.slug) === key || normalize(b.title) === key) - Number(normalize(a.slug) === key || normalize(a.title) === key));
-  for (const hit of hits.filter(hit => isExactProject(hit, mod)).slice(0, 8)) {
-    const versions = await fetch(`https://api.modrinth.com/v2/project/${hit.project_id}/version?loaders=${encodeURIComponent(JSON.stringify([loader]))}&game_versions=${encodeURIComponent(JSON.stringify([gameVersion]))}`, { headers: { 'User-Agent': 'MC-Mod-Migrator/0.1 (local utility)' } });
-    if (!versions.ok) continue;
-    const list = await versions.json();
-    const release = list.find(v => v.version_type === 'release') || list[0];
-    const file = release?.files?.find(f => f.primary) || release?.files?.[0];
-    if (file?.url) return { source: 'Modrinth', project: hit.title, version: release.version_number, url: file.url, filename: file.filename, dependencies: release.dependencies || [] };
+  for (const [id, title] of hits) {
+    const params = new URLSearchParams({ loaders: JSON.stringify([loader]), game_versions: JSON.stringify([gameVersion]) });
+    const response = await request(api + 'project/' + encodeURIComponent(id) + '/version?' + params);
+    if (!response.ok) throw Error('Modrinth 版本查询失败 HTTP ' + response.status);
+    const versions = (await response.json()).filter(v => v.loaders?.includes(loader) && v.game_versions?.includes(gameVersion))
+      .sort((a,b) => Number(b.version_type === 'release') - Number(a.version_type === 'release') || b.date_published.localeCompare(a.date_published));
+    for (const release of versions) {
+      const jars = release.files.filter(f => /\.jar$/i.test(f.filename) && f.hashes?.sha512 && f.url);
+      const file = jars.find(f => f.primary) || jars[0];
+      if (file) return { source: 'Modrinth', project: title, version: release.version_number, url: file.url, filename: file.filename, algorithm: 'sha512', hash: file.hashes.sha512 };
+    }
   }
   return null;
 }
@@ -244,8 +155,9 @@ async function curseForgeCandidate(mod, gameVersion, loader, apiKey) {
     const files = await fetch(`https://api.curseforge.com/v1/mods/${project.id}/files?${params}`, { headers });
     if (!files.ok) continue;
     const releases = (await files.json()).data || [];
-    const file = releases.find(f => f.downloadUrl && f.releaseType === 1) || releases.find(f => f.downloadUrl);
-    if (file?.downloadUrl) return { source: 'CurseForge', project: project.name, version: file.displayName || String(file.id), url: file.downloadUrl, filename: file.fileName, dependencies: file.dependencies || [] };
+    const compatible = releases.filter(f => f.downloadUrl && f.gameVersions?.includes(gameVersion) && f.hashes?.some(h => h.algo === 1));
+    const file = compatible.find(f => f.releaseType === 1) || compatible[0];
+    if (file) return { source: 'CurseForge', project: project.name, version: file.displayName || String(file.id), url: file.downloadUrl, filename: file.fileName, hash: file.hashes.find(h => h.algo === 1).value, algorithm: 'sha1' };
   }
   return null;
 }
@@ -263,65 +175,57 @@ async function saveJobLog(job) {
   await fs.writeFile(file, `${lines.join('\n')}\n`, 'utf8');
   job.logFile = file;
 }
-function dependencyClosure(mods, failedIds) {
-  const blocked = new Set(failedIds);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const mod of mods) if (!blocked.has(mod.id) && mod.deps.some(dep => blocked.has(dep))) { blocked.add(mod.id); changed = true; }
-  }
-  return blocked;
-}
-async function download(url, destination) {
-  const response = await fetch(url, { headers: { 'User-Agent': 'MC-Mod-Migrator/0.1 (local utility)' } });
-  if (!response.ok || !response.body) throw new Error(`下载失败（${response.status}）`);
-  const tmp = `${destination}.part`;
-  const handle = fssync.createWriteStream(tmp);
-  await new Promise((resolve, reject) => { response.body.pipeTo(new WritableStream({ write(chunk) { if (!handle.write(Buffer.from(chunk))) return new Promise(r => handle.once('drain', r)); }, close() { handle.end(resolve); }, abort(reason) { reject(reason); } })).catch(reject); handle.on('error', reject); });
-  await fs.rename(tmp, destination);
-}
 async function runMigration(job, settings) {
-  const { sourceFolder, targetFolder, gameVersion, loader, mods, excludedIds = [], curseForgeApiKey = '', migrateConfigs = true } = settings;
-  const candidates = mods.filter(m => !m.locked && !m.unrecognized && !excludedIds.includes(m.id));
+  const { sourceFolder, targetFolder, gameVersion, loader, excludedIds = [], selectedFiles, curseForgeApiKey = '', migrateConfigs = true } = settings;
+  if (!['fabric','quilt','forge','neoforge'].includes(loader)) throw Error('请选择有效的加载器');
+  if (await fs.realpath(sourceFolder) === await fs.realpath(targetFolder)) throw Error('来源和目标不能是同一个文件夹');
+  const mods = await scanFolder(sourceFolder);
+  const selected = Array.isArray(selectedFiles) ? new Set(selectedFiles) :
+    Array.isArray(settings.mods) ? new Set(settings.mods.filter(m => !excludedIds.includes(m.id)).map(m => m.file)) : null;
+  const candidates = mods.filter(m => !m.locked && (selected ? selected.has(m.file) : !excludedIds.includes(m.id)));
+  const counts = new Map();
+  for (const mod of candidates) counts.set(mod.id, (counts.get(mod.id) || 0) + 1);
   job.total = candidates.length * 2 + (migrateConfigs ? 1 : 0);
-  const unavailable = new Set();
-  const found = new Map();
-  const migratedMods = [];
-  for (const mod of candidates) {
-    job.current = mod.name;
-    try {
-      const candidate = await modrinthCandidate(mod, gameVersion, loader) || await curseForgeCandidate(mod, gameVersion, loader, curseForgeApiKey);
-      if (!candidate) { unavailable.add(mod.id); log(job, 'missing', `未找到 ${mod.name} 在 ${gameVersion} / ${loader} 下的版本`, mod); }
-      else { found.set(mod.id, candidate); log(job, 'found', `${mod.name} → ${candidate.project} ${candidate.version}`, mod); }
-    } catch (error) { unavailable.add(mod.id); log(job, 'error', `${mod.name} 查询失败：${error.message}`, mod); }
-    job.completed++;
-  }
-  const blocked = dependencyClosure(candidates, unavailable);
-  for (const mod of candidates) {
-    if (blocked.has(mod.id)) {
-      const reason = unavailable.has(mod.id) ? '没有可用版本' : '依赖的模组没有可用版本';
-      job.results.push({ mod, status: 'skipped', reason, links: reportLinks(mod, gameVersion, loader) });
+  const existing = await scanFolder(targetFolder, loader);
+  const staging = await fs.mkdtemp(path.join(targetFolder, '.migrator-'));
+  const context = { existing, staging, targetFolder, loader, gameVersion };
+  const prepared = [], migratedMods = [];
+  try {
+    for (const mod of candidates) {
+      job.current = '匹配 ' + mod.name;
+      log(job, 'info', job.current, mod);
+      try {
+        if (counts.get(mod.id) > 1) throw Error('重复 ID，请仅勾选一个来源版本');
+        const candidate = await modrinthCandidate(mod, gameVersion, loader) || await curseForgeCandidate(mod, gameVersion, loader, curseForgeApiKey);
+        if (!candidate) throw Error('未找到已确认的 ' + gameVersion + ' / ' + loader + ' 版本');
+        log(job, 'found', mod.name + ' → ' + candidate.project + ' ' + candidate.version, mod);
+        job.current = '下载并校验 ' + mod.name;
+        prepared.push(await prepareDownload(mod, candidate, context));
+      } catch (error) {
+        log(job, 'error', mod.name + ' · ' + error.message, mod);
+        job.results.push({ mod, status: 'skipped', reason: error.message, links: reportLinks(mod, gameVersion, loader) });
+        job.completed++;
+      } finally { job.completed++; }
+    }
+    job.current = '检查目标依赖并写入文件';
+    const blocked = await commitDownloads(prepared, context);
+    for (const p of prepared) {
+      const { mod, candidate } = p;
+      if (blocked.has(p)) {
+        log(job, 'missing', mod.name + ' · ' + blocked.get(p), mod);
+        job.results.push({ mod, status: 'skipped', reason: blocked.get(p), links: reportLinks(mod, gameVersion, loader) });
+      } else {
+        log(job, 'success', (p.reused ? '已存在且校验一致 ' : '已迁移 ') + mod.name, mod);
+        job.results.push({ mod, status: 'migrated', reused: !!p.reused, file: candidate.filename, source: candidate.source, version: candidate.version });
+        migratedMods.push(mod);
+      }
       job.completed++;
-      continue;
     }
-    const candidate = found.get(mod.id);
-    if (!candidate) continue;
-    job.current = `下载 ${mod.name}`;
-    const destination = path.join(targetFolder, candidate.filename);
-    try {
-      if (fssync.existsSync(destination)) log(job, 'info', `${candidate.filename} 已存在，保留现有文件`, mod);
-      else await download(candidate.url, destination);
-      job.results.push({ mod, status: 'migrated', file: candidate.filename, source: candidate.source, version: candidate.version });
-      migratedMods.push(mod);
-      log(job, 'success', `已迁移 ${mod.name}`, mod);
-    } catch (error) {
-      job.results.push({ mod, status: 'error', reason: error.message, links: reportLinks(mod, gameVersion, loader) });
-      log(job, 'error', `${mod.name} 下载失败：${error.message}`, mod);
-    }
-    job.completed++;
+  } finally {
+    await fs.rm(staging, { recursive: true, force: true });
   }
-  for (const mod of mods.filter(m => m.locked)) job.results.push({ mod, status: 'locked', reason: '加载器核心文件默认不迁移' });
-  for (const mod of mods.filter(m => excludedIds.includes(m.id))) job.results.push({ mod, status: 'excluded', reason: '已由你排除' });
+  for (const mod of mods.filter(m => m.locked)) job.results.push({ mod, status: 'locked', reason: mod.unrecognized ? '内部元数据无法识别' : '按设置锁定' });
+  for (const mod of mods.filter(m => !m.locked && !candidates.includes(m))) job.results.push({ mod, status: 'excluded', reason: '已由你排除' });
   if (migrateConfigs) {
     job.current = '迁移模组配置与快捷键';
     try {
@@ -343,7 +247,17 @@ async function runMigration(job, settings) {
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const server = http.createServer(async (req, res) => {
   try {
+    const port = server.address().port;
+    if (!['127.0.0.1:' + port, 'localhost:' + port].includes(req.headers.host)) return json(res, 403, { error: '仅允许本机界面访问' });
+    if (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host) return json(res, 403, { error: '仅允许本机界面访问' });
+    if (req.method === 'POST' && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return json(res, 415, { error: '请求须为 JSON' });
+    const port = server.address().port;
+    if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host)
+        || (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) {
+      return json(res, 403, { error: '请求来源与本地迁移器不符' });
+    }
     const url = new URL(req.url, `http://${req.headers.host}`);
+    if (req.method === 'GET' && url.pathname === '/api/versions') return json(res, 200, await require('./lib/releases')());
     if (req.method === 'GET' && url.pathname === '/') return fs.readFile(path.join(__dirname, 'web', 'index.html')).then(data => { res.writeHead(200, { 'Content-Type': mime['.html'], 'Cache-Control': 'no-store' }); res.end(data); });
     if (req.method === 'GET' && url.pathname === '/background') return fs.readFile(path.join(__dirname, 'Background.jpg')).then(data => { res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' }); res.end(data); });
     if (req.method === 'GET' && url.pathname.startsWith('/assets/')) { const file = path.join(__dirname, 'web', path.basename(url.pathname)); return fs.readFile(file).then(data => { res.writeHead(200, { 'Content-Type': mime[path.extname(file)] || 'text/plain', 'Cache-Control': 'no-store' }); res.end(data); }); }
@@ -354,12 +268,23 @@ const server = http.createServer(async (req, res) => {
     json(res, 404, { error: '未找到' });
   } catch (error) { json(res, 500, { error: error.message || '服务器错误' }); }
 });
-let markServerReady;
-const ready = new Promise(resolve => { markServerReady = resolve; });
-server.listen(PORT, '127.0.0.1', () => { console.log(`MC Mod Migrator: http://127.0.0.1:${PORT}`); markServerReady(); });
+let ready;
+function startServer() {
+  if (!ready) ready = new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(PORT, '127.0.0.1', () => {
+      const address = 'http://127.0.0.1:' + server.address().port + '/';
+      console.log('MC Mod Migrator: ' + address);
+      resolve(address);
+    });
+  });
+  return ready;
+}
+if (require.main === module) startServer().catch(error => { console.error(error.message); process.exitCode = 1; });
 
 module.exports = {
-  ready,
+  get ready() { return startServer(); },
+  runMigration,
   setNativeFolderPicker(picker) { nativeFolderPicker = picker; },
   setLogDirectory(directory) { if (directory) logDirectory = directory; }
 };

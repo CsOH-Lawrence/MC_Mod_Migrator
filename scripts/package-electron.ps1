@@ -42,6 +42,8 @@ try {
   Copy-Item -LiteralPath (Join-Path $projectRoot 'electron-main.js') -Destination $appRoot
   Copy-Item -LiteralPath (Join-Path $projectRoot 'package.json') -Destination $appRoot
   Copy-Item -LiteralPath (Join-Path $projectRoot 'web') -Destination $appRoot -Recurse
+  Copy-Item -LiteralPath (Join-Path $projectRoot 'lib') -Destination $appRoot -Recurse
+  Copy-Item -LiteralPath (Join-Path $projectRoot 'Background.jpg') -Destination $appRoot
   Write-Host "Release created: $destination" -ForegroundColor Green
 } finally {
   Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

@@ -1,5 +1,7 @@
 # Generated release files and runtime logs
 dist/
+Test/Mod_Resource/
+Test/Mod_To/
 release/
 logs/
 node_modules/

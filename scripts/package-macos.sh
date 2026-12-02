@@ -60,11 +60,20 @@ PLIST="$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $APP_NAME" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName $APP_NAME" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $APP_NAME" "$PLIST"
+app_version="$(node -p "require(process.argv[1]).version" "$ROOT/package.json")"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $app_version" "$PLIST"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $app_version" "$PLIST"
 
 APP_ROOT="$APP/Contents/Resources/app"
 mkdir -p "$APP_ROOT"
 cp "$ROOT/server.js" "$ROOT/electron-main.js" "$ROOT/package.json" "$ROOT/Background.jpg" "$APP_ROOT/"
 cp -R "$ROOT/web" "$APP_ROOT/web"
+cp -R "$ROOT/lib" "$APP_ROOT/lib"
+
+# The Electron distribution signature no longer covers the renamed/repacked app.
+# Ad-hoc signing preserves Mach-O integrity on Apple Silicon without a developer certificate.
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 
 STAGE="$TMP/dmg"
 mkdir -p "$STAGE"
