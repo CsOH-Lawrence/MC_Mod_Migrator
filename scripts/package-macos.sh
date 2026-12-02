@@ -74,6 +74,19 @@ cp -R "$ROOT/lib" "$APP_ROOT/lib"
 # Ad-hoc signing preserves Mach-O integrity on Apple Silicon without a developer certificate.
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
+if [[ "$ARCH" == "$(uname -m)" ]]; then
+  # Exercise the packaged Electron runtime and backend from the actual app bundle.
+  ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/$APP_NAME" -e '
+    const backend = require(process.argv[1] + "/server.js");
+    backend.ready.then(async base => {
+      const page = await fetch(base);
+      const versions = await (await fetch(new URL("api/versions", base))).json();
+      if (!page.ok || !(await page.text()).includes("versionCombo") || !versions.versions.length) throw Error("Invalid packaged UI or version list");
+      console.log("Packaged backend and version picker OK (" + versions.versions.length + " releases)");
+      process.exit(0);
+    }).catch(e => { console.error(e); process.exit(1) });
+  ' "$APP_ROOT"
+fi
 
 STAGE="$TMP/dmg"
 mkdir -p "$STAGE"

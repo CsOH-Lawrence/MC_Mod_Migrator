@@ -247,9 +247,6 @@ async function runMigration(job, settings) {
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const server = http.createServer(async (req, res) => {
   try {
-    const port = server.address().port;
-    if (!['127.0.0.1:' + port, 'localhost:' + port].includes(req.headers.host)) return json(res, 403, { error: '仅允许本机界面访问' });
-    if (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host) return json(res, 403, { error: '仅允许本机界面访问' });
     if (req.method === 'POST' && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return json(res, 415, { error: '请求须为 JSON' });
     const port = server.address().port;
     if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host)
