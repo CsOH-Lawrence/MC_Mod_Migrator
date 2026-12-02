@@ -28,24 +28,18 @@ download_with_retry() {
   return 1
 }
 
-release_json="$TMP/electron-release.json"
-for attempt in 1 2 3 4 5; do
-  if curl --fail --location --silent --show-error -H 'User-Agent: MC-Mod-Migrator-Packager' -o "$release_json" https://api.github.com/repos/electron/electron/releases/latest; then
-    break
-  fi
-  rm -f "$release_json"
-  if [[ "$attempt" == 5 ]]; then exit 1; fi
-  echo "Release metadata download failed; retrying..."
-  sleep $((attempt * 2))
-done
-archive_url="$(grep -oE 'https://[^" ]+electron-v[^" ]+-darwin-'"$ARCH"'\.zip' "$release_json" | head -n 1)"
-if [[ -z "$archive_url" ]]; then
-  echo "Could not find Electron runtime for darwin/$ARCH."
-  exit 1
-fi
+# Verified against the official release asset digests. A shared runner's
+# anonymous GitHub API quota must not decide whether a package can be built.
+version="v45.6.0"
+case "$ARCH" in
+  arm64) digest=991f1fd0f39a7583f5699db441b706972b9dc8a7bfebf729f0ce1de8e4f49a41 ;;
+  x64)   digest=46449a1acf41cb4e42a6439007051af20217df58c71db7edd502f2f749ddffa4 ;;
+esac
+archive_url="https://github.com/electron/electron/releases/download/$version/electron-$version-darwin-$ARCH.zip"
 
 archive="$TMP/electron.zip"
 download_with_retry "$archive" "$archive_url"
+echo "$digest  $archive" | shasum -a 256 -c -
 unzip -q "$archive" -d "$TMP/runtime"
 SOURCE_APP="$(find "$TMP/runtime" -maxdepth 2 -type d -name Electron.app -print -quit)"
 if [[ -z "$SOURCE_APP" ]]; then
